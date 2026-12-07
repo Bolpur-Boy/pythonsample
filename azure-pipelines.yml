@@ -1,0 +1,176 @@
+
+# Build Spring Boot application
+# Push Docker image to Azure Container Registry
+# Deploy application to Azure Kubernetes Service
+
+trigger:
+- main
+- azure-pipelines-br1
+
+resources:
+- repo: self
+
+variables:
+  dockerRegistryServiceConnection: '66e1a640-e9a7-493a-b978-b744fedef461'
+  imageRepository: 'project'
+  containerRegistry: 'rose1.azurecr.io'
+  dockerfilePath: '$(Build.SourcesDirectory)/Dockerfile'
+  tag: '$(Build.BuildId)'
+  imagePullSecret: 'rose1b834-auth'
+  vmImageName: 'ubuntu-latest'
+
+stages:
+
+# ==========================================
+# STAGE 1: BUILD
+# ==========================================
+
+- stage: Build
+  displayName: Build stage
+
+  jobs:
+  - job: Build
+    displayName: Build Spring Boot and Docker image
+
+    pool:
+      vmImage: $(vmImageName)
+
+    steps:
+
+    - checkout: self
+
+    # Step 1: Download Amazon Corretto Java 8
+    - task: Bash@3
+      displayName: 'Download Amazon Corretto JDK 8'
+      inputs:
+        targetType: 'inline'
+        script: |
+          set -e
+
+          curl --fail --location --retry 3 \
+            https://corretto.aws/downloads/latest/amazon-corretto-8-x64-linux-jdk.tar.gz \
+            --output "$(Agent.TempDirectory)/jdk8.tar.gz"
+
+    # Step 2: Install Java 8
+    - task: JavaToolInstaller@0
+      displayName: 'Install Java 8'
+      inputs:
+        versionSpec: '8'
+        jdkArchitectureOption: 'x64'
+        jdkSourceOption: 'LocalDirectory'
+        jdkFile: '$(Agent.TempDirectory)/jdk8.tar.gz'
+        jdkDestinationDirectory: '$(Agent.TempDirectory)/java8'
+        cleanDestinationDirectory: true
+
+    # Step 3: Verify Java and Maven
+    - task: Bash@3
+      displayName: 'Verify Java and Maven versions'
+      inputs:
+        targetType: 'inline'
+        script: |
+          set -e
+          echo "JAVA_HOME: $JAVA_HOME"
+          java -version
+          javac -version
+          mvn -version
+
+    # Step 4: Build Spring Boot application
+    - task: Maven@4
+      displayName: 'Build Spring Boot application'
+      inputs:
+        mavenPomFile: 'pom.xml'
+        goals: 'clean package'
+        options: '-DskipTests'
+        publishJUnitResults: false
+        javaHomeOption: 'Path'
+        jdkDirectory: '$(JAVA_HOME)'
+        mavenVersionOption: 'Default'
+
+    # Step 5: Verify generated JAR file
+    - task: Bash@3
+      displayName: 'Verify generated JAR file'
+      inputs:
+        targetType: 'inline'
+        workingDirectory: '$(Build.SourcesDirectory)'
+        script: |
+          set -e
+
+          echo "Generated Maven artifacts:"
+          ls -lh target/
+
+          JAR_FILE="target/spring-boot-2-hello-world-1.0.2-SNAPSHOT.jar"
+
+          if [ ! -f "$JAR_FILE" ]; then
+            echo "##vso[task.logissue type=error]Required JAR file not found: $JAR_FILE"
+            exit 1
+          fi
+
+          echo "JAR file verified successfully."
+
+    # Step 6: Build and push Docker image
+    - task: Docker@2
+      displayName: 'Build and push an image to container registry'
+      inputs:
+        command: 'buildAndPush'
+        repository: $(imageRepository)
+        Dockerfile: $(dockerfilePath)
+        buildContext: '$(Build.SourcesDirectory)'
+        containerRegistry: $(dockerRegistryServiceConnection)
+        tags: |
+          $(tag)
+
+    # Step 7: Publish Kubernetes manifests
+    - publish: '$(Build.SourcesDirectory)/manifests'
+      artifact: manifests
+      displayName: 'Publish Kubernetes manifests'
+
+# ==========================================
+# STAGE 2: DEPLOY TO AKS
+# ==========================================
+
+- stage: Deploy
+  displayName: Deploy stage
+  dependsOn: Build
+  condition: succeeded()
+
+  jobs:
+  - deployment: Deploy
+    displayName: Deploy application to AKS
+
+    pool:
+      vmImage: $(vmImageName)
+
+    environment: 'project1.default'
+
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - download: none
+
+          # Step 1: Download Kubernetes manifests
+          - download: current
+            artifact: manifests
+            displayName: 'Download Kubernetes manifests'
+
+          # Step 2: Create image pull secret
+          - task: KubernetesManifest@0
+            displayName: 'Create imagePullSecret'
+            inputs:
+              action: 'createSecret'
+              secretName: $(imagePullSecret)
+              dockerRegistryEndpoint: $(dockerRegistryServiceConnection)
+
+          # Step 3: Deploy application
+          - task: KubernetesManifest@0
+            displayName: 'Deploy to Kubernetes cluster'
+            inputs:
+              action: 'deploy'
+              manifests: |
+                $(Pipeline.Workspace)/manifests/deployment.yml
+                $(Pipeline.Workspace)/manifests/service.yml
+              imagePullSecrets: |
+                $(imagePullSecret)
+              containers: |
+                $(containerRegistry)/$(imageRepository):$(tag)
