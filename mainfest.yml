@@ -1,21 +1,21 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: repo11
+  name: repo700
   namespace: default
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app: repo11
+      app: repo700
   template:
     metadata:
       labels:
-        app: repo11
+        app: repo700
     spec:
       containers:
-        - name: repo11
-          image: __IMAGE__
+        - name: repo700
+          image: number1
           imagePullPolicy: Always
           ports:
             - containerPort: 80
@@ -23,12 +23,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: repo11-service
+  name: repo700
   namespace: default
 spec:
   type: LoadBalancer
   selector:
-    app: repo11
+    app: repo700
   ports:
     - protocol: TCP
       port: 80
